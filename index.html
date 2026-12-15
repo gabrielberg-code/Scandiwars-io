@@ -1,0 +1,311 @@
+
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>FrontWars Scandinavia</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101827;color:#fff;font-family:Arial,sans-serif;overflow:hidden}
+header{height:58px;background:#182438;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid #34445c}
+h1{font-size:17px;margin:0;color:#eaf2ff}
+#stats{font-size:12px;color:#cbd5e1}
+main{height:calc(100dvh - 116px);display:flex;flex-direction:column}
+#mapwrap{flex:1;min-height:0;position:relative;background:#b9d5df;overflow:hidden}
+canvas{width:100%;height:100%;display:block;touch-action:manipulation}
+#message{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#172438eF;padding:9px 14px;border-radius:10px;font-size:12px;white-space:nowrap;pointer-events:none}
+#bottom{background:#182438;padding:10px 12px 12px;min-height:105px}
+#info{font-size:13px;color:#e2e8f0;margin-bottom:9px;min-height:18px}
+.buttons{display:flex;gap:8px}
+button{border:0;border-radius:9px;padding:12px 10px;background:#2878db;color:white;font-weight:bold;font-size:13px;flex:1}
+button.secondary{background:#35445a}
+button:active{opacity:.7}
+#legend{font-size:10px;color:#bdc9d9;margin-top:8px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+<h1>⚔ FrontWars Scandinavia</h1>
+<div id="stats">Laddar karta...</div>
+</header>
+<main>
+<div id="mapwrap">
+<canvas id="map"></canvas>
+<div id="message">Välj ditt territorium för att börja</div>
+</div>
+<div id="bottom">
+<div id="info">Tryck på ett blått område för att välja det.</div>
+<div class="buttons">
+<button id="attack">⚔ Anfall</button>
+<button class="secondary" id="end">⏩ Nästa tur</button>
+<button class="secondary" id="restart">↻ Ny match</button>
+</div>
+<div id="legend">Blått = Du · Röda och färgade områden = AI · Grått = Neutralt</div>
+</div>
+</main>
+<script>
+const canvas=document.getElementById("map");
+const ctx=canvas.getContext("2d");
+const info=document.getElementById("info");
+const stats=document.getElementById("stats");
+const message=document.getElementById("message");
+
+const countries=[
+{name:"NORGE",n:25,poly:[[205,105],[260,85],[300,125],[330,180],[340,240],[360,300],[350,360],[370,430],[340,510],[305,480],[290,420],[270,365],[255,305],[230,245],[215,180]]},
+{name:"SVERIGE",n:35,poly:[[350,125],[410,110],[455,145],[475,205],[470,275],[480,345],[465,415],[450,485],[420,550],[385,515],[375,445],[360,375],[350,300],[335,220]]},
+{name:"FINLAND",n:25,poly:[[480,125],[540,105],[600,130],[650,180],[665,245],[640,310],[635,375],[595,430],[550,410],[515,355],[495,290],[485,220]]},
+{name:"DANMARK",n:10,poly:[[395,560],[430,550],[465,565],[480,600],[460,635],[425,630],[395,610]]},
+{name:"ESTLAND",n:6,poly:[[650,450],[705,440],[750,465],[745,495],[700,510],[660,490]]},
+{name:"LETTLAND",n:7,poly:[[650,510],[710,500],[755,525],[745,560],[690,565],[650,545]]},
+{name:"LITAUEN",n:7,poly:[[650,570],[710,565],[750,585],[745,630],[695,640],[655,615]]}
+];
+
+const factions=[
+{name:"Du",color:"#2878ed"},
+{name:"Bot 1",color:"#e64d4d"},
+{name:"Bot 2",color:"#e5a13c"},
+{name:"Bot 3",color:"#a45de0"},
+{name:"Bot 4",color:"#24a88b"},
+{name:"Bot 5",color:"#e66bb0"},
+{name:"Bot 6",color:"#8494a9"},
+{name:"Bot 7",color:"#c1a34b"}
+];
+
+let territories=[];
+let selected=null;
+let turn=1;
+let over=false;
+let busy=false;
+
+function inside(p,poly){
+ let c=false;
+ for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+  if(((poly[i][1]>p.y)!=(poly[j][1]>p.y)) &&
+  (p.x<(poly[j][0]-poly[i][0])*(p.y-poly[i][1])/(poly[j][1]-poly[i][1])+poly[i][0]))c=!c;
+ }
+ return c;
+}
+function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+
+function makeMap(){
+ territories=[];
+ countries.forEach((country,ci)=>{
+  let candidates=[];
+  for(let y=75;y<665;y+=22){
+   for(let x=185;x<780;x+=25){
+    let p={x:x+(Math.floor(y/22)%2)*12,y};
+    if(inside(p,country.poly))candidates.push(p);
+   }
+  }
+  let chosen=[];
+  if(candidates.length){
+   chosen.push(candidates.splice(Math.floor(candidates.length/2),1)[0]);
+   while(chosen.length<country.n&&candidates.length){
+    let best=0,bestD=-1;
+    for(let i=0;i<candidates.length;i++){
+     let d=Math.min(...chosen.map(p=>distance(p,candidates[i])));
+     if(d>bestD){bestD=d;best=i}
+    }
+    chosen.push(candidates.splice(best,1)[0]);
+   }
+  }
+  chosen.forEach((p,i)=>{
+   territories.push({id:territories.length,x:p.x,y:p.y,country:ci,owner:-1,army:0,neighbors:[]});
+  });
+ });
+ // Connect nearby territories within each geographic country
+ territories.forEach(a=>{
+  let nearby=territories.filter(b=>b!==a&&b.country===a.country)
+   .sort((u,v)=>distance(a,u)-distance(a,v)).slice(0,3);
+  nearby.forEach(b=>{
+   if(!a.neighbors.includes(b.id))a.neighbors.push(b.id);
+   if(!b.neighbors.includes(a.id))b.neighbors.push(a.id);
+  });
+ });
+ // Connect countries across their land borders
+ [[0,1],[1,2],[0,2],[1,3],[2,4],[4,5],[5,6]].forEach(([ca,cb])=>{
+  let aa=territories.filter(t=>t.country===ca);
+  let bb=territories.filter(t=>t.country===cb);
+  if(!aa.length||!bb.length)return;
+  let pairs=[];
+  aa.forEach(a=>bb.forEach(b=>pairs.push({a,b,d:distance(a,b)})));
+  pairs.sort((a,b)=>a.d-b.d);
+  pairs.slice(0,3).forEach(p=>{
+   p.a.neighbors.push(p.b.id);p.b.neighbors.push(p.a.id);
+  });
+ });
+}
+
+function startGame(){
+ makeMap();
+ territories.forEach(t=>{t.owner=-1;t.army=0});
+ // Player begins in central Sweden
+ let starts=[
+  territories.filter(t=>t.country===1).sort((a,b)=>distance(a,{x:420,y:320})-distance(b,{x:420,y:320}))[0],
+  ...[0,2,3,4,5,6,1].map((c,i)=>{
+   let a=territories.filter(t=>t.country===c);
+   return a[Math.floor(a.length/2)];
+  })
+ ];
+ starts.forEach((t,i)=>{
+  if(t){t.owner=i;t.army=12}
+ });
+ // Give each faction a nearby starting territory
+ factions.forEach((f,i)=>{
+  let start=starts[i];
+  if(start){
+   let next=territories.find(t=>t.owner===-1&&start.neighbors.includes(t.id));
+   if(next){next.owner=i;next.army=7}
+  }
+ });
+ selected=null;turn=1;over=false;
+ message.textContent="Ditt land är blått. Välj ett blått område!";
+ update();
+ draw();
+}
+function resize(){
+ let r=canvas.getBoundingClientRect();
+ let d=Math.min(devicePixelRatio||1,2);
+ canvas.width=Math.round(r.width*d);
+ canvas.height=Math.round(r.height*d);
+ draw();
+}
+function transform(){
+ let s=Math.min(canvas.width/1000,canvas.height/700);
+ return {s,ox:(canvas.width-1000*s)/2,oy:(canvas.height-700*s)/2};
+}
+function hex(x,y,r){
+ ctx.beginPath();
+ for(let i=0;i<6;i++){
+  let a=Math.PI/3*i-Math.PI/6;
+  let px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;
+  if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+ }
+ ctx.closePath();
+}
+function draw(){
+ if(!canvas.width)return;
+ let {s,ox,oy}=transform();
+ ctx.setTransform(1,0,0,1,0,0);
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ ctx.fillStyle="#b9d5df";ctx.fillRect(0,0,canvas.width,canvas.height);
+ ctx.setTransform(s,0,0,s,ox,oy);
+ // Geographic country silhouettes
+ countries.forEach(c=>{
+  ctx.beginPath();c.poly.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));
+  ctx.closePath();ctx.fillStyle="#dce8df";ctx.fill();
+  ctx.strokeStyle="#91a9a0";ctx.lineWidth=2;ctx.stroke();
+  let center=c.poly.reduce((a,p)=>({x:a.x+p[0]/c.poly.length,y:a.y+p[1]/c.poly.length}),{x:0,y:0});
+  ctx.fillStyle="#78928c";ctx.font="bold 13px Arial";ctx.textAlign="center";
+  ctx.fillText(c.name,center.x,center.y);
+ });
+ // Territory cells
+ territories.forEach(t=>{
+  let color=t.owner<0?"#9aa8b2":factions[t.owner].color;
+  hex(t.x,t.y,14);
+  ctx.fillStyle=color;ctx.fill();
+  ctx.strokeStyle="#ffffff";ctx.lineWidth=1.5;ctx.stroke();
+  if(t.id===selected){
+   hex(t.x,t.y,17);ctx.strokeStyle="#ffef80";ctx.lineWidth=3;ctx.stroke();
+  }
+  if(t.army>0){
+   ctx.fillStyle="#fff";ctx.font="bold 9px Arial";ctx.textAlign="center";
+   ctx.fillText(t.army,t.x,t.y+3);
+  }
+ });
+ ctx.setTransform(1,0,0,1,0,0);
+}
+function update(){
+ let counts=factions.map((f,i)=>territories.filter(t=>t.owner===i).length);
+ stats.textContent="Tur "+turn+" · "+counts[0]+" områden";
+ if(selected!==null){
+  let t=territories[selected];
+  info.textContent="Valt: "+countries[t.country].name+" · "+t.army+" trupper · "+(t.neighbors.length)+" grannar";
+ }else info.textContent="Välj ett blått område för att anfalla.";
+ let alive=counts.filter(c=>c>0).length;
+ if(counts[0]===0){over=true;message.textContent="Du har blivit besegrad! Starta en ny match."}
+ else if(alive===1&&counts[0]>0){over=true;message.textContent="🏆 Du har erövrat hela kartan!"}
+ draw();
+}
+function attack(from,to,owner){
+ if(!from||!to||!from.neighbors.includes(to.id)||from.owner!==owner||to.owner===owner)return false;
+ let power=from.army;
+ if(power<2)return false;
+ let defense=to.owner===-1?1:to.army;
+ let chance=power/(power+defense);
+ if(Math.random()<chance){
+  to.owner=owner;
+  to.army=Math.max(1,Math.floor(power*.55));
+  from.army=Math.max(1,Math.floor(power*.35));
+ }else{
+  from.army=Math.max(1,Math.floor(power*.45));
+  if(to.owner>=0)to.army=Math.max(1,Math.floor(defense*.65));
+ }
+ return true;
+}
+function playerAttack(){
+ if(over||selected===null)return;
+ let from=territories[selected];
+ if(from.owner!==0){message.textContent="Du måste välja ett eget blått område.";return}
+ let targets=from.neighbors.map(id=>territories[id]).filter(t=>t.owner!==0);
+ if(!targets.length){message.textContent="Inga angränsande områden att anfalla.";return}
+ let target=targets[Math.floor(Math.random()*targets.length)];
+ attack(from,target,0);
+ selected=null;
+ turn++;
+ botTurn();
+ update();
+}
+function botTurn(){
+ if(over)return;
+ for(let owner=1;owner<factions.length;owner++){
+  let owned=territories.filter(t=>t.owner===owner);
+  if(!owned.length)continue;
+  owned.forEach(t=>t.army=Math.min(30,t.army+2));
+  let possible=[];
+  owned.forEach(t=>t.neighbors.forEach(id=>{
+   let target=territories[id];
+   if(target.owner!==owner&&t.army>=3)possible.push({from:t,to:target});
+  }));
+  if(possible.length){
+   possible.sort((a,b)=>{
+    let av=a.from.army/(a.to.army+1),bv=b.from.army/(b.to.army+1);
+    return bv-av;
+   });
+   let choice=possible[Math.floor(Math.random()*Math.min(3,possible.length))];
+   attack(choice.from,choice.to,owner);
+  }
+ }
+ territories.filter(t=>t.owner===0).forEach(t=>t.army=Math.min(30,t.army+2));
+}
+function nextTurn(){
+ if(over)return;
+ turn++;
+ territories.forEach(t=>{if(t.owner>=0)t.army=Math.min(30,t.army+1)});
+ botTurn();update();
+}
+function clickMap(e){
+ let r=canvas.getBoundingClientRect();
+ let x=(e.clientX-r.left)*canvas.width/r.width;
+ let y=(e.clientY-r.top)*canvas.height/r.height;
+ let {s,ox,oy}=transform();
+ x=(x-ox)/s;y=(y-oy)/s;
+ let t=territories.slice().sort((a,b)=>distance(a,{x,y})-distance(b,{x,y}))[0];
+ if(!t||distance(t,{x,y})>23)return;
+ if(t.owner===0){selected=t.id;message.textContent="Blått område valt. Tryck på Anfall."}
+ else if(selected!==null&&territories[selected].neighbors.includes(t.id)){
+  if(attack(territories[selected],t,0)){selected=null;turn++;botTurn();message.textContent="Anfall genomfört!"}
+ }else message.textContent=t.owner<0?"Neutralt territorium":"Ägs av "+factions[t.owner].name;
+ update();
+}
+canvas.addEventListener("pointerdown",clickMap);
+document.getElementById("attack").onclick=playerAttack;
+document.getElementById("end").onclick=nextTurn;
+document.getElementById("restart").onclick=startGame;
+window.addEventListener("resize",resize);
+startGame();
+setTimeout(resize,100);
+</script>
+</body>
+</html>
